@@ -1,24 +1,26 @@
 // Monta a API (rotas, segurança e tratamento de erros) sem ligar o servidor.
-// O server.js liga o servidor; os testes de integração usam este arquivo direto.
-const express = require('express');
-const cors = require('cors');
-const helmet = require('helmet');
-const cookieParser = require('cookie-parser');
-const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
+// O server.ts liga o servidor; os testes de integração usam este arquivo direto.
+import express from 'express';
+import cors from 'cors';
+import helmet from 'helmet';
+import cookieParser from 'cookie-parser';
+import { rateLimit, ipKeyGenerator } from 'express-rate-limit';
 
-const { pool } = require('./db');
-const rotasCadastro = require('./cadastros');
-const { rotasDocumentos, buscarVencimentos, TIPOS_DOCUMENTO, TIPOS_ARQUIVO, TAMANHO_MAXIMO } = require('./documentos');
-const { enviarAviso } = require('./avisos');
-const { publicarEmailEmpresa } = require('./fila');
-const { REGRAS_EMPRESA, REGRAS_PESSOA } = require('./validacoes');
-const { COLUNAS_EMPRESA, COLUNAS_PESSOA, mascararCpf, mascararRg } = require('./exportacao');
-const { linhaParaObjeto, ErroHttp } = require('./util');
-const { rotasAuth, autenticar, exigirPapel } = require('./auth');
-const { rotasUsuarios } = require('./usuarios');
-const { rotasRecuperacao } = require('./recuperacao');
-const swaggerUi = require('swagger-ui-express');
-const especificacao = require('./openapi');
+import { pool } from './db.ts';
+import rotasCadastro from './cadastros.ts';
+import { rotasDocumentos, buscarVencimentos, TIPOS_DOCUMENTO, TIPOS_ARQUIVO, TAMANHO_MAXIMO } from './documentos.ts';
+import { enviarAviso } from './avisos.ts';
+import { publicarEmailEmpresa } from './fila.ts';
+import { REGRAS_EMPRESA, REGRAS_PESSOA } from './validacoes.ts';
+import { COLUNAS_EMPRESA, COLUNAS_PESSOA, mascararCpf, mascararRg } from './exportacao.ts';
+import { linhaParaObjeto, ErroHttp } from './util.ts';
+import { rotasAuth, autenticar, exigirPapel } from './auth.ts';
+import { rotasUsuarios } from './usuarios.ts';
+import { rotasRecuperacao } from './recuperacao.ts';
+import swaggerUi from 'swagger-ui-express';
+import especificacao from './openapi.ts';
+import type { ErrorRequestHandler } from 'express';
+import type { ErrosCampos } from './util.ts';
 
 const app = express();
 
@@ -37,7 +39,7 @@ app.use(express.json({ limit: '100kb' }));
 app.use(cookieParser());
 
 // IP de origem (o nginx repassa o IP real no cabeçalho X-Real-IP)
-app.use('/api', (req, res, next) => {
+app.use('/api', (req, _res, next) => {
   req.ipOrigem = (req.get('x-real-ip') || req.ip || '').replace(/^::ffff:/, '');
   next();
 });
@@ -49,21 +51,21 @@ app.use('/api', rateLimit({
   standardHeaders: 'draft-8',
   legacyHeaders: false,
   keyGenerator: (req) => ipKeyGenerator(req.ipOrigem),
-  handler: (req, res) => res.status(429).json({ error: 'Muitas requisições. Aguarde um pouco.' }),
+  handler: (_req, res) => res.status(429).json({ error: 'Muitas requisições. Aguarde um pouco.' }),
 }));
 
 // Verifica se a API e o banco estão no ar
-app.get('/api/health', async (req, res) => {
+app.get('/api/health', async (_req, res) => {
   try {
     await pool.query('SELECT 1');
     res.json({ status: 'ok' });
-  } catch (error) {
+  } catch {
     res.status(503).json({ status: 'erro', error: 'Banco de dados indisponível.' });
   }
 });
 
-// Documentação interativa da API (Swagger), pública. A descrição está em openapi.js.
-app.get('/api/docs/openapi.json', (req, res) => res.json(especificacao));
+// Documentação interativa da API (Swagger), pública. A descrição está em openapi.ts.
+app.get('/api/docs/openapi.json', (_req, res) => res.json(especificacao));
 app.use('/api/docs', swaggerUi.serve, swaggerUi.setup(especificacao, { customSiteTitle: 'CadastroHub · API' }));
 
 // ========== AUTENTICAÇÃO (rotas públicas) ==========
@@ -79,7 +81,7 @@ app.use('/api/usuarios', exigirPapel('admin'), rotasUsuarios({ pool }));
 // ========== DOCUMENTOS (anexos das empresas) ==========
 
 // Tipos de documento e formatos aceitos, usados pelo front
-app.get('/api/documentos/tipos', (req, res) => {
+app.get('/api/documentos/tipos', (_req, res) => {
   res.json({
     tipos: TIPOS_DOCUMENTO,
     extensoes: Object.values(TIPOS_ARQUIVO).flat(),
@@ -92,8 +94,8 @@ app.get('/api/documentos/vencimentos', async (req, res) => {
   res.json(await buscarVencimentos(pool, Math.min(Math.max(Number(req.query.dias) || 30, 1), 365)));
 });
 
-// Manda agora, por e-mail, o aviso de vencimentos que normalmente sai toda semana (ver avisos.js)
-app.post('/api/documentos/vencimentos/aviso', exigirPapel('admin'), async (req, res) => {
+// Manda agora, por e-mail, o aviso de vencimentos que normalmente sai toda semana (ver avisos.ts)
+app.post('/api/documentos/vencimentos/aviso', exigirPapel('admin'), async (_req, res) => {
   res.json(await enviarAviso(pool));
 });
 
@@ -102,7 +104,7 @@ app.use('/api/empresas/:empresaId/documentos', rotasDocumentos({ pool }));
 // ========== FILA (RabbitMQ) ==========
 
 // Coloca na fila o pedido de mandar por e-mail os dados da empresa deste CNPJ.
-// Quem lê a fila e manda o e-mail é o worker (worker.js), em outro container.
+// Quem lê a fila e manda o e-mail é o worker (worker.ts), em outro container.
 app.post('/api/empresas/enviar-dados', async (req, res) => {
   const cnpj = String(req.body?.cnpj ?? '').trim().slice(0, 30);
   if (!cnpj) throw new ErroHttp(400, 'Informe o CNPJ.', { cnpj: 'Informe o CNPJ.' });
@@ -131,7 +133,7 @@ app.use('/api/empresas', rotasCadastro({
   opcoes: ['t.nome_fantasia', 't.nome'],
   exportacao: COLUNAS_EMPRESA,
   // Empresa nova: a confirmação com os dados vai para o e-mail dela, pela fila
-  aoCriar: (empresa, req) => publicarEmailEmpresa(empresa.cnpj, req.usuario),
+  aoCriar: (empresa, req) => publicarEmailEmpresa(String(empresa.cnpj), req.usuario),
   // Junto com a empresa vem a quantidade de documentos e se falta o Cartão CNPJ
   consulta: `SELECT t.*,
                (SELECT COUNT(*) FROM documentos d
@@ -166,11 +168,11 @@ app.use('/api/pessoas', rotasCadastro({
   },
   exportacao: COLUNAS_PESSOA,
   // LGPD: CPF e RG mascarados na lista; quem abre os dados completos fica na auditoria
-  privacidade: { mascarar: (p) => ({ ...p, cpf: mascararCpf(p.cpf), rg: mascararRg(p.rg) }) },
+  privacidade: { mascarar: (p) => ({ ...p, cpf: mascararCpf(p.cpf as string | null), rg: mascararRg(p.rg as string | null) }) },
   consulta: `SELECT t.*, COALESCE(e.nome_fantasia, e.nome) AS empresa_nome
              FROM pessoas t LEFT JOIN empresas e ON e.id = t.empresa_id`,
   // A empresa vinculada precisa existir e estar ativa
-  verificar: async (db, dados, erros) => {
+  verificar: async (db, dados, erros): Promise<ErrosCampos> => {
     if (!dados.empresaId || erros.empresaId) return {};
     const { rowCount } = await db.query(
       'SELECT 1 FROM empresas WHERE id = $1 AND excluido_em IS NULL', [dados.empresaId]
@@ -183,9 +185,10 @@ app.use('/api/pessoas', rotasCadastro({
 
 // Lista as ações registradas, com filtros opcionais e paginação
 app.get('/api/auditoria', async (req, res) => {
-  const filtros = [];
-  const parametros = [];
-  const filtrar = (condicao, valor) => {
+  const filtros: string[] = [];
+  const parametros: (string | number)[] = [];
+  // "?" na condição vira o próximo $1, $2... (o valor vai separado, nunca no texto do SQL)
+  const filtrar = (condicao: string, valor: string) => {
     parametros.push(valor);
     filtros.push(condicao.replace('?', `$${parametros.length}`));
   };
@@ -209,11 +212,11 @@ app.get('/api/auditoria', async (req, res) => {
     parametros
   );
 
-  res.json({ itens: rows.slice(0, limite).map(linhaParaObjeto), temMais: rows.length > limite });
+  res.json({ itens: rows.slice(0, limite).map((linha) => linhaParaObjeto(linha)), temMais: rows.length > limite });
 });
 
 // Números exibidos no painel
-app.get('/api/resumo', async (req, res) => {
+app.get('/api/resumo', async (_req, res) => {
   const { rows } = await pool.query(`
     SELECT
       (SELECT COUNT(*) FROM empresas WHERE excluido_em IS NULL)::int     AS empresas,
@@ -228,13 +231,22 @@ app.get('/api/resumo', async (req, res) => {
 // ========== TRATAMENTO DE ERROS ==========
 
 // CPF/CNPJ duplicado: qual campo destacar e qual mensagem mostrar
-const DUPLICADOS = {
+const DUPLICADOS: Record<string, { campo: string; mensagem: string }> = {
   empresas_cnpj_ativo: { campo: 'cnpj', mensagem: 'Já existe uma empresa ativa com este CNPJ.' },
   pessoas_cpf_ativo: { campo: 'cpf', mensagem: 'Já existe uma pessoa ativa com este CPF.' },
   usuarios_email: { campo: 'email', mensagem: 'Já existe um usuário com este e-mail.' },
 };
 
-app.use((erro, req, res, next) => {
+// Erros que chegam aqui: os nossos (ErroHttp), os do multer (upload), do JSON mal formado (body-parser)
+// e do PostgreSQL (code e constraint)
+interface ErroCapturado extends Error {
+  code?: string;
+  type?: string;
+  constraint?: string;
+}
+
+// O Express só reconhece o tratador de erros pelos 4 parâmetros, mesmo sem usar o último
+const tratarErros: ErrorRequestHandler = (erro: ErroCapturado, _req, res, _next) => {
   if (erro instanceof ErroHttp) {
     return res.status(erro.status).json({ error: erro.message, erros: erro.erros });
   }
@@ -248,7 +260,7 @@ app.use((erro, req, res, next) => {
     return res.status(400).json({ error: 'JSON inválido.' });
   }
   if (erro.code === '23505') {
-    const duplicado = DUPLICADOS[erro.constraint];
+    const duplicado = erro.constraint ? DUPLICADOS[erro.constraint] : undefined;
     return res.status(409).json({
       error: duplicado?.mensagem || 'Registro duplicado.',
       erros: duplicado && { [duplicado.campo]: duplicado.mensagem },
@@ -256,6 +268,7 @@ app.use((erro, req, res, next) => {
   }
   console.error(erro);
   res.status(500).json({ error: 'Erro interno no servidor.' });
-});
+};
+app.use(tratarErros);
 
-module.exports = { app, pool };
+export { app, pool };

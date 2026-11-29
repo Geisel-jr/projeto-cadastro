@@ -1,15 +1,16 @@
 // Liga a API: carrega o .env, atualiza o banco e começa a aceitar requisições.
-require('dotenv').config({ quiet: true });
+import './ambiente.ts'; // carrega o .env (precisa ser o primeiro import)
 
-const { app, pool } = require('./app');
-const { migrar } = require('./db');
-const { prepararStorage } = require('./storage');
-const { criarAdministradorInicial, limparSessoesAntigas } = require('./auth');
-const { limparPedidosAntigos } = require('./recuperacao');
-const { limparDesafiosAntigos } = require('./mfa');
-const { popularDadosExemplo } = require('./seeds');
-const { prepararSegredo } = require('./tokens');
-const { agendarAvisoSemanal } = require('./avisos');
+import { app, pool } from './app.ts';
+import { migrar } from './db.ts';
+import { prepararStorage } from './storage.ts';
+import { criarAdministradorInicial, limparSessoesAntigas } from './auth.ts';
+import { limparPedidosAntigos } from './recuperacao.ts';
+import { limparDesafiosAntigos } from './mfa.ts';
+import { popularDadosExemplo } from './seeds.ts';
+import { prepararSegredo } from './tokens.ts';
+import { agendarAvisoSemanal } from './avisos.ts';
+import { mensagemDoErro } from './util.ts';
 
 // ========== INICIAR SERVIDOR ==========
 
@@ -22,7 +23,7 @@ migrar()
     await prepararStorage();
     // Dados de exemplo só na primeira subida: um banco que já tem dados nunca recebe o seed
     if (primeiraSubida && process.env.DADOS_EXEMPLO !== 'false') {
-      await popularDadosExemplo(pool).catch((erro) => console.error('❌ Dados de exemplo não gravados:', erro.message));
+      await popularDadosExemplo(pool).catch((erro) => console.error('❌ Dados de exemplo não gravados:', mensagemDoErro(erro)));
     }
   })
   .then(() => {
@@ -39,6 +40,6 @@ migrar()
     });
   })
   .catch((erro) => {
-    console.error('❌ Erro ao preparar o banco de dados:', erro.message);
+    console.error('❌ Erro ao preparar o banco de dados:', mensagemDoErro(erro));
     process.exit(1);
   });

@@ -18,7 +18,7 @@ restaurado depois, e toda alteração fica na auditoria com o nome de quem fez.
 ## Tecnologias
 
 - React 19, React Router e Vite no front-end, com CSS próprio
-- Node.js 24 e Express 5 na API
+- Node.js 24, Express 5 e TypeScript (modo strict) na API
 - PostgreSQL 16, com as tabelas criadas por migrations
 - MinIO para guardar os arquivos
 - RabbitMQ para a fila de e-mails, lida por um worker em outro container
@@ -53,8 +53,9 @@ Para entrar é preciso login, com senha ou com a conta Google. Tem recuperação
 administrador recebe um código no e-mail a cada login (verificação em duas etapas). Os e-mails saem pelo
 Gmail.
 
-Também tem backup automático uma vez por dia e a documentação da API com Swagger. E tem testes
-automáticos, alguns sobem a API de verdade com um banco de teste. O GitHub roda todos a cada push.
+Também tem backup automático uma vez por dia e a documentação da API com Swagger. E tem 100 testes
+automáticos, alguns sobem a API de verdade com um banco de teste. Eles passam por 84% do código da
+API. A cada push, o GitHub confere o código com o ESLint e roda todos os testes.
 
 ## Instalação
 
@@ -102,7 +103,7 @@ são inventados (gerei com IA), mas os CPFs e CNPJs são válidos para passar na
 documentos vencidos de propósito, para o aviso aparecer no painel, e uma empresa e uma pessoa excluídas.
 
 Os dados estão em [`api/seeds/dados-exemplo.json`](api/seeds/dados-exemplo.json), e quem grava é o
-[`api/seeds.js`](api/seeds.js). Eles passam pela mesma validação de um cadastro feito pela tela e ficam na
+[`api/seeds.ts`](api/seeds.ts). Eles passam pela mesma validação de um cadastro feito pela tela e ficam na
 auditoria com o autor "Dados de exemplo". Se o banco já tiver dados, o seed não roda. Para desligar, use
 `DADOS_EXEMPLO=false` no `.env`.
 

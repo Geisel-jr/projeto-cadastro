@@ -1,7 +1,9 @@
-const fs = require('fs');
-const path = require('path');
-const { Pool, types } = require('pg');
-const { emTransacao } = require('./util');
+import fs from 'node:fs';
+import path from 'node:path';
+import pg from 'pg';
+import { emTransacao } from './util.ts';
+
+const { Pool, types } = pg; // o pg é CommonJS: as classes vêm de dentro do default
 
 // Faz colunas DATE voltarem como texto "AAAA-MM-DD", evitando problemas de fuso horário
 types.setTypeParser(1082, (valor) => valor);
@@ -17,7 +19,7 @@ const pool = new Pool({
 
 // Executa, em ordem, os arquivos de api/migrations que ainda não rodaram neste banco.
 // Assim o banco é atualizado automaticamente sem perder os dados existentes.
-async function migrar() {
+async function migrar(): Promise<void> {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS schema_migrations (
       nome         VARCHAR(200) PRIMARY KEY,
@@ -25,9 +27,9 @@ async function migrar() {
     )
   `);
 
-  const pasta = path.join(__dirname, 'migrations');
+  const pasta = path.join(import.meta.dirname, 'migrations');
   const arquivos = fs.readdirSync(pasta).filter((arquivo) => arquivo.endsWith('.sql')).sort();
-  const { rows } = await pool.query('SELECT nome FROM schema_migrations');
+  const { rows } = await pool.query<{ nome: string }>('SELECT nome FROM schema_migrations');
   const executadas = new Set(rows.map((linha) => linha.nome));
 
   for (const arquivo of arquivos) {
@@ -42,4 +44,4 @@ async function migrar() {
   }
 }
 
-module.exports = { pool, migrar };
+export { pool, migrar };

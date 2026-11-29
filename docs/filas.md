@@ -8,7 +8,7 @@ Sem fila, o atendente anota o pedido, vai até a cozinha e espera o pão ficar p
 próximo. Com fila, ele prende o pedido num espeto e já atende o próximo cliente. O padeiro vai tirando os
 pedidos do espeto, um de cada vez.
 
-No projeto, o atendente é a API, o espeto é a fila do RabbitMQ e o padeiro é o worker (`api/worker.js`), um
+No projeto, o atendente é a API, o espeto é a fila do RabbitMQ e o padeiro é o worker (`api/worker.ts`), um
 programa separado da API que roda no seu próprio container. Mandar e-mail é lento e às vezes falha. Com a
 fila, a tela responde na hora e o e-mail sai depois, sem ninguém esperar.
 
@@ -40,7 +40,7 @@ Se não achar, ou se a empresa estiver excluída, avisa os administradores.
 
 ## Algumas palavras que aparecem
 
-- Produtor é quem coloca a mensagem na fila. Aqui é a API (`api/fila.js`).
+- Produtor é quem coloca a mensagem na fila. Aqui é a API (`api/fila.ts`).
 - Consumidor é quem tira e faz o trabalho. Aqui é o worker.
 - Broker é o servidor que guarda as filas. Aqui é o RabbitMQ.
 - Fila durável é a que continua existindo se o RabbitMQ reiniciar. Mensagem persistente é a que fica gravada
@@ -63,7 +63,7 @@ para o espeto e outro faz.
 O worker usa o manual: manda o e-mail e só depois chama `ack()`. Dá para ver a diferença acontecendo com:
 
 ```bash
-docker compose exec worker node filas-demonstracao.js
+docker compose exec worker node filas-demonstracao.ts
 ```
 
 O script lê uma mensagem do jeito automático e "cai" antes de terminar, e ela some. Depois faz o mesmo do

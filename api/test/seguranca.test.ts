@@ -1,14 +1,17 @@
 // Testes das peças de segurança: hash de senha e tokens JWT.
 // Rodar com: npm test (dentro da pasta api)
-process.env.JWT_SECRET = 'segredo-de-teste-com-tamanho-suficiente-para-hs256';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import jwt from 'jsonwebtoken';
+import { gerarHash, conferirSenha, conferirSenhaFicticia, validarForcaSenha } from '../senhas.ts';
 
-const { test } = require('node:test');
-const assert = require('node:assert/strict');
-const jwt = require('jsonwebtoken');
-const { gerarHash, conferirSenha, conferirSenhaFicticia, validarForcaSenha } = require('../senhas');
-const { gerarTokenAcesso, verificarTokenAcesso, gerarTokenRenovacao, hashToken } = require('../tokens');
+// O tokens.ts lê o JWT_SECRET assim que carrega. Com import normal ele carregaria antes desta
+// linha (os imports rodam primeiro), por isso ele vem depois, com await import().
+const SEGREDO = 'segredo-de-teste-com-tamanho-suficiente-para-hs256';
+process.env.JWT_SECRET = SEGREDO;
+const { gerarTokenAcesso, verificarTokenAcesso, gerarTokenRenovacao, hashToken } = await import('../tokens.ts');
 
-const usuario = { id: 7, nome: 'Ana', papel: 'admin', deve_trocar_senha: false };
+const usuario = { id: 7, nome: 'Ana', papel: 'admin' as const, deve_trocar_senha: false };
 
 test('hash de senha confere a senha certa e recusa a errada', async () => {
   const hash = await gerarHash('Senha123');
@@ -67,7 +70,7 @@ test('token sem assinatura ("alg: none") é recusado', () => {
 test('token expirado é recusado', () => {
   const vencido = jwt.sign(
     { nome: 'Ana', exp: Math.floor(Date.now() / 1000) - 10 },
-    process.env.JWT_SECRET,
+    SEGREDO,
     { issuer: 'cadastrohub-api', audience: 'cadastrohub-web' }
   );
   assert.throws(() => verificarTokenAcesso(vencido), /expired/);

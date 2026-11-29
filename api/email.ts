@@ -1,19 +1,21 @@
-const nodemailer = require('nodemailer');
-const { FORMATOS } = require('./exportacao');
+import nodemailer from 'nodemailer';
+import type SMTPTransport from 'nodemailer/lib/smtp-transport/index.js';
+import { FORMATOS } from './exportacao.ts';
+import type { Destinatario, Empresa, Vencimento } from './tipos.ts';
 
 // Envio de e-mails por SMTP. No Docker, o padrão é o Mailpit (http://localhost:8025),
 // que recebe tudo e mostra numa página, sem entregar a ninguém. Para enviar de verdade
 // (ex: Gmail), configure SMTP_HOST/SMTP_PORT/SMTP_SECURE/SMTP_USER/SMTP_PASS no .env.
 
-// Configuração SMTP lida do ambiente (usada pela API e pelo testar-email.js)
-function configuracaoSmtp() {
+// Configuração SMTP lida do ambiente (usada pela API e pelo testar-email.ts)
+function configuracaoSmtp(): { host: string | undefined; transporte: SMTPTransport.Options | undefined; remetente: string } {
   const host = process.env.SMTP_HOST;
   const usuario = process.env.SMTP_USER || '';
   // O Google mostra a senha de app em grupos de 4 letras ("abcd efgh ..."); os espaços não fazem parte dela
   const senha = /gmail\.com$/i.test(host || '') ? (process.env.SMTP_PASS || '').replace(/\s+/g, '') : process.env.SMTP_PASS;
   return {
     host,
-    transporte: host && {
+    transporte: host ? {
       host,
       port: Number(process.env.SMTP_PORT) || 587,
       secure: process.env.SMTP_SECURE === 'true', // true na porta 465; false na 587 (STARTTLS)
@@ -23,7 +25,7 @@ function configuracaoSmtp() {
       connectionTimeout: 10000,
       greetingTimeout: 10000,
       socketTimeout: 20000,
-    },
+    } : undefined,
     // O Gmail troca qualquer remetente pela conta que fez o login; por isso o padrão é a própria conta
     remetente: process.env.SMTP_FROM || (usuario ? `CadastroHub <${usuario}>` : 'CadastroHub <nao-responda@cadastrohub.local>'),
   };
@@ -41,12 +43,22 @@ if (!transportador) {
   console.warn('⚠️  SMTP_HOST não definido: e-mails serão apenas mostrados no log da API.');
 }
 
-const escapar = (texto) => String(texto).replace(/[&<>"']/g, (c) => (
-  { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+const escapar = (texto: unknown): string => String(texto).replace(/[&<>"']/g, (c) => (
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' } as Record<string, string>)[c]
 ));
 
+// Partes de um e-mail: título, parágrafos e, se houver, lista, botão com link e código em destaque
+interface Moldura {
+  titulo: string;
+  paragrafos: string[];
+  lista?: string[];
+  botao?: { texto: string; link: string };
+  codigo?: string;
+  rodape: string;
+}
+
 // Moldura HTML simples (tabelas e estilos inline, que é o que os clientes de e-mail entendem)
-function html({ titulo, paragrafos, lista, botao, codigo, rodape }) {
+function html({ titulo, paragrafos, lista, botao, codigo, rodape }: Moldura): string {
   const corpo = paragrafos.map((p) => `<p style="margin:0 0 16px;line-height:1.55">${escapar(p)}</p>`).join('')
     + (lista ? `<ul style="margin:0 0 16px;padding-left:20px;line-height:1.55">${lista.map((i) => `<li style="margin-bottom:6px">${escapar(i)}</li>`).join('')}</ul>` : '');
   const destaque = codigo
@@ -69,7 +81,14 @@ function html({ titulo, paragrafos, lista, botao, codigo, rodape }) {
   </td></tr></table></body></html>`;
 }
 
-async function enviar({ para, assunto, texto, conteudoHtml }) {
+interface Mensagem {
+  para: string;
+  assunto: string;
+  texto: string;
+  conteudoHtml: string;
+}
+
+async function enviar({ para, assunto, texto, conteudoHtml }: Mensagem): Promise<void> {
   if (!transportador) {
     console.log(`📧 [e-mail não enviado: SMTP não configurado] Para: ${para} | Assunto: ${assunto}\n${texto}`);
     return;
@@ -77,7 +96,7 @@ async function enviar({ para, assunto, texto, conteudoHtml }) {
   await transportador.sendMail({ from: REMETENTE, to: para, subject: assunto, text: texto, html: conteudoHtml });
 }
 
-function enviarLinkRecuperacao(usuario, token, minutos) {
+function enviarLinkRecuperacao(usuario: Destinatario, token: string, minutos: number) {
   const link = `${APP_URL}/redefinir-senha?token=${encodeURIComponent(token)}`;
   const paragrafos = [
     `Olá, ${usuario.nome}.`,
@@ -93,7 +112,7 @@ function enviarLinkRecuperacao(usuario, token, minutos) {
   });
 }
 
-function avisarSenhaAlterada(usuario) {
+function avisarSenhaAlterada(usuario: Destinatario) {
   const paragrafos = [
     `Olá, ${usuario.nome}.`,
     'A senha da sua conta no CadastroHub acabou de ser alterada, e as sessões abertas foram encerradas.',
@@ -109,7 +128,7 @@ function avisarSenhaAlterada(usuario) {
 
 // Código da verificação em duas etapas. Fica fora do assunto para não aparecer em
 // notificações na tela bloqueada do celular.
-function enviarCodigoAcesso(usuario, codigo, minutos) {
+function enviarCodigoAcesso(usuario: Destinatario, codigo: string, minutos: number) {
   const paragrafos = [
     `Olá, ${usuario.nome}.`,
     `Use o código abaixo para concluir a entrada no CadastroHub. Ele vale por ${minutos} minutos.`,
@@ -123,11 +142,11 @@ function enviarCodigoAcesso(usuario, codigo, minutos) {
   });
 }
 
-// Resumo semanal dos documentos vencidos ou perto de vencer (ver avisos.js)
-function enviarAvisoVencimentos(usuario, itens, dias) {
+// Resumo semanal dos documentos vencidos ou perto de vencer (ver avisos.ts)
+function enviarAvisoVencimentos(usuario: Destinatario, itens: Vencimento[], dias: number) {
   const vencidos = itens.filter((i) => i.diasRestantes < 0).length;
   const aVencer = itens.length - vencidos;
-  const prazo = (d) => {
+  const prazo = (d: number) => {
     if (d < 0) return `venceu há ${-d} ${-d === 1 ? 'dia' : 'dias'}`;
     if (d === 0) return 'vence hoje';
     return `vence em ${d} ${d === 1 ? 'dia' : 'dias'}`;
@@ -149,10 +168,10 @@ function enviarAvisoVencimentos(usuario, itens, dias) {
   });
 }
 
-// ---------- E-mails do worker da fila (worker.js) ----------
+// ---------- E-mails do worker da fila (worker.ts) ----------
 
 // "Campo: valor" de cada dado preenchido da empresa, já formatado
-function fichaEmpresa(empresa) {
+function fichaEmpresa(empresa: Empresa): string[] {
   const endereco = [
     [empresa.logradouro, empresa.numero].filter(Boolean).join(', '),
     empresa.complemento, empresa.bairro,
@@ -177,7 +196,7 @@ function fichaEmpresa(empresa) {
 }
 
 // CNPJ encontrado: a ficha com os dados vai para o e-mail da própria empresa
-function enviarDadosEmpresa(empresa) {
+function enviarDadosEmpresa(empresa: Empresa) {
   const nome = empresa.nomeFantasia || empresa.nome;
   const paragrafos = [
     'Olá.',
@@ -194,7 +213,7 @@ function enviarDadosEmpresa(empresa) {
 }
 
 // CNPJ não encontrado (ou de empresa excluída): avisa o administrador
-function avisarCnpjNaoEncontrado(admin, cnpj, motivo, solicitadoPor) {
+function avisarCnpjNaoEncontrado(admin: Destinatario, cnpj: string | undefined, motivo: string, solicitadoPor: string | null | undefined) {
   const paragrafos = [
     `Olá, ${admin.nome}.`,
     `Chegou pela fila um pedido para mandar os dados da empresa de CNPJ ${cnpj || '(vazio)'}, mas ${motivo}.`,
@@ -209,7 +228,7 @@ function avisarCnpjNaoEncontrado(admin, cnpj, motivo, solicitadoPor) {
   });
 }
 
-module.exports = {
+export {
   enviarLinkRecuperacao, avisarSenhaAlterada, enviarCodigoAcesso, enviarAvisoVencimentos,
   enviarDadosEmpresa, avisarCnpjNaoEncontrado, configuracaoSmtp,
 };

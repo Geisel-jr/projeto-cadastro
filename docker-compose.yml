@@ -119,11 +119,11 @@ services:
       retries: 10
       start_period: 20s
 
-  # Worker: lê a fila e manda os e-mails com os dados das empresas (api/worker.js).
+  # Worker: lê a fila e manda os e-mails com os dados das empresas (api/worker.ts).
   # Mesmo código da API, mas outro processo, em outro container.
   worker:
     build: ./api
-    command: ["node", "worker.js"]
+    command: ["node", "worker.ts"]
     restart: unless-stopped
     environment:
       DATABASE_USER: ${DB_USER:-postgres}

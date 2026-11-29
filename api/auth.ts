@@ -1,11 +1,24 @@
-const crypto = require('crypto');
-const express = require('express');
-const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
-const { OAuth2Client } = require('google-auth-library');
-const { gerarHash, conferirSenha, conferirSenhaFicticia, validarForcaSenha } = require('./senhas');
-const { gerarTokenAcesso, verificarTokenAcesso, gerarTokenRenovacao, hashToken, DIAS_RENOVACAO } = require('./tokens');
-const { exigeMfa, criarDesafio, conferirCodigo, reenviarCodigo, encerrarDesafios } = require('./mfa');
-const { emTransacao, registrarAuditoria, ErroHttp } = require('./util');
+import crypto from 'node:crypto';
+import express from 'express';
+import { rateLimit, ipKeyGenerator } from 'express-rate-limit';
+import { OAuth2Client } from 'google-auth-library';
+import { gerarHash, conferirSenha, conferirSenhaFicticia, validarForcaSenha } from './senhas.ts';
+import { gerarTokenAcesso, verificarTokenAcesso, gerarTokenRenovacao, hashToken, DIAS_RENOVACAO } from './tokens.ts';
+import { exigeMfa, criarDesafio, conferirCodigo, reenviarCodigo, encerrarDesafios } from './mfa.ts';
+import { emTransacao, registrarAuditoria, ErroHttp } from './util.ts';
+import type { CookieOptions, NextFunction, Request, RequestHandler, Response } from 'express';
+import type { Pool } from 'pg';
+import type { Banco } from './util.ts';
+import type { Papel, UsuarioBanco } from './tipos.ts';
+
+// Linha da tabela sessoes (migration 004). O id é BIGINT: o pg devolve como texto.
+interface Sessao {
+  id: string;
+  usuario_id: number;
+  expira_em: Date;
+  revogado_em: Date | null;
+  substituida_por: string | null;
+}
 
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || null;
 const google = GOOGLE_CLIENT_ID ? new OAuth2Client(GOOGLE_CLIENT_ID) : null;
@@ -13,7 +26,7 @@ const google = GOOGLE_CLIENT_ID ? new OAuth2Client(GOOGLE_CLIENT_ID) : null;
 // Cookie do refresh token: inacessível ao JavaScript (httpOnly), enviado só para
 // /api/auth e nunca em requisições vindas de outros sites (SameSite=Strict).
 const COOKIE = 'cadastrohub_renovacao';
-const OPCOES_COOKIE = {
+const OPCOES_COOKIE: CookieOptions = {
   httpOnly: true,
   sameSite: 'strict',
   secure: process.env.COOKIE_SECURE === 'true', // ligar em produção (HTTPS)
@@ -21,7 +34,7 @@ const OPCOES_COOKIE = {
 };
 
 // Usuário como é devolvido ao front (nunca inclui o hash da senha)
-const usuarioPublico = (u) => ({
+const usuarioPublico = (u: UsuarioBanco) => ({
   id: u.id,
   nome: u.nome,
   email: u.email,
@@ -40,14 +53,14 @@ const limiteLogin = rateLimit({
   standardHeaders: 'draft-8',
   legacyHeaders: false,
   keyGenerator: (req) => ipKeyGenerator(req.ipOrigem),
-  handler: (req, res, next, opcoes) => res.status(opcoes.statusCode).json({
+  handler: (_req, res, _next, opcoes) => res.status(opcoes.statusCode).json({
     error: 'Muitas tentativas. Aguarde alguns minutos e tente de novo.',
   }),
 });
 
 // Requisições que usam o cookie precisam deste cabeçalho. Um site de terceiros não
 // consegue enviá-lo sem passar pelo CORS, o que reforça a proteção contra CSRF.
-function exigirCabecalhoApp(req, res, next) {
+function exigirCabecalhoApp(req: Request, res: Response, next: NextFunction) {
   if (req.get('x-requested-with') !== 'CadastroHub') {
     return res.status(403).json({ error: 'Requisição recusada.' });
   }
@@ -57,7 +70,7 @@ function exigirCabecalhoApp(req, res, next) {
 // ========== MIDDLEWARES DE PROTEÇÃO ==========
 
 // Exige um token de acesso válido: "Authorization: Bearer <token>"
-function autenticar(req, res, next) {
+function autenticar(req: Request, res: Response, next: NextFunction) {
   const [tipo, token] = String(req.get('authorization') || '').split(' ');
   if (tipo !== 'Bearer' || !token) return res.status(401).json({ error: 'Faça login para continuar.' });
 
@@ -79,14 +92,14 @@ function autenticar(req, res, next) {
   next();
 }
 
-const exigirPapel = (papel) => (req, res, next) =>
+const exigirPapel = (papel: Papel): RequestHandler => (req, res, next) =>
   req.papel === papel ? next() : res.status(403).json({ error: 'Você não tem permissão para esta ação.' });
 
 // ========== SESSÕES ==========
 
-async function criarSessao(db, req, usuarioId) {
+async function criarSessao(db: Banco, req: Request, usuarioId: number) {
   const renovacao = gerarTokenRenovacao();
-  const { rows } = await db.query(
+  const { rows } = await db.query<{ id: string }>(
     `INSERT INTO sessoes (usuario_id, token_hash, expira_em, ip, user_agent)
      VALUES ($1, $2, $3, $4, $5) RETURNING id`,
     [usuarioId, renovacao.hash, renovacao.expiraEm, req.ipOrigem, String(req.get('user-agent') || '').slice(0, 300)]
@@ -94,11 +107,11 @@ async function criarSessao(db, req, usuarioId) {
   return { sessaoId: rows[0].id, ...renovacao };
 }
 
-const gravarCookie = (res, token) =>
+const gravarCookie = (res: Response, token: string) =>
   res.cookie(COOKIE, token, { ...OPCOES_COOKIE, maxAge: DIAS_RENOVACAO * 86400000 });
 
 // Derruba as sessões do usuário e os códigos de acesso que ainda estavam valendo
-async function revogarSessoesDoUsuario(db, usuarioId, excetoId = null) {
+async function revogarSessoesDoUsuario(db: Banco, usuarioId: number, excetoId: number | null = null) {
   await db.query(
     'UPDATE sessoes SET revogado_em = NOW() WHERE usuario_id = $1 AND revogado_em IS NULL AND id IS DISTINCT FROM $2',
     [usuarioId, excetoId]
@@ -108,19 +121,24 @@ async function revogarSessoesDoUsuario(db, usuarioId, excetoId = null) {
 
 // Hard delete: sessões vencidas há mais de 30 dias não têm valor de auditoria
 // (os logins ficam registrados na tabela "auditoria").
-const limparSessoesAntigas = (pool) =>
+const limparSessoesAntigas = (pool: Pool) =>
   pool.query("DELETE FROM sessoes WHERE expira_em < NOW() - INTERVAL '30 days'").catch(() => {});
 
-function rotasAuth({ pool }) {
+function rotasAuth({ pool }: { pool: Pool }) {
   const router = express.Router();
 
-  const buscarUsuario = async (db, campo, valor) => {
+  // "campo" é sempre um destes nomes fixos (nunca vem da requisição), por isso pode ir no SQL
+  const buscarUsuario = async (db: Banco, campo: 'id' | 'email' | 'google_id', valor: unknown): Promise<UsuarioBanco | null> => {
     const condicao = campo === 'email' ? 'LOWER(email) = LOWER($1)' : `${campo} = $1`;
-    const { rows } = await db.query(`SELECT * FROM usuarios WHERE ${condicao}`, [valor]);
+    const { rows } = await db.query<UsuarioBanco>(`SELECT * FROM usuarios WHERE ${condicao}`, [valor]);
     return rows[0] || null;
   };
 
-  const auditarAcesso = (db, req, acao, usuario, extras = {}) =>
+  // extras: quem tentou (quando não há usuário), dados do evento e motivo da recusa
+  const auditarAcesso = (
+    db: Banco, req: Request, acao: string, usuario: UsuarioBanco | null,
+    extras: { usuario?: string; dados?: unknown; motivo?: string } = {}
+  ) =>
     registrarAuditoria(db, req, {
       entidade: 'usuarios',
       registroId: usuario?.id ?? 0,
@@ -132,7 +150,7 @@ function rotasAuth({ pool }) {
     });
 
   // Login concluído (senha ou Google): cria sessão, grava cookie e devolve o token de acesso
-  const concluirLogin = async (req, res, usuario, metodo) => {
+  const concluirLogin = async (req: Request, res: Response, usuario: UsuarioBanco, metodo: string) => {
     const resposta = await emTransacao(pool, async (db) => {
       const { sessaoId, token } = await criarSessao(db, req, usuario.id);
       await db.query('UPDATE usuarios SET ultimo_login_em = NOW() WHERE id = $1', [usuario.id]);
@@ -143,14 +161,14 @@ function rotasAuth({ pool }) {
     res.json(resposta);
   };
 
-  const recusarLogin = async (req, usuario, emailInformado, motivo) => {
+  const recusarLogin = async (req: Request, usuario: UsuarioBanco | null, emailInformado: string, motivo: string) => {
     await auditarAcesso(pool, req, 'LOGIN_FALHOU', usuario, { usuario: emailInformado.slice(0, 100), motivo });
   };
 
   // Configuração pública usada pela tela de login. "demo" só vem enquanto a conta de
   // demonstração existe, está ativa e ainda usa a senha pública (ver criarAdministradorInicial).
-  router.get('/config', async (req, res) => {
-    const { rows } = await pool.query('SELECT email FROM usuarios WHERE demo AND ativo ORDER BY id LIMIT 1');
+  router.get('/config', async (_req, res) => {
+    const { rows } = await pool.query<{ email: string }>('SELECT email FROM usuarios WHERE demo AND ativo ORDER BY id LIMIT 1');
     res.json({
       googleClientId: GOOGLE_CLIENT_ID,
       demo: rows[0] ? { email: rows[0].email, senha: CONTA_DEMO.senha } : null,
@@ -170,11 +188,11 @@ function rotasAuth({ pool }) {
       : await conferirSenhaFicticia(senha);
 
     // Mesma mensagem para e-mail inexistente, senha errada ou conta inativa (não revela quem existe)
-    if (!correta || !usuario.ativo) {
+    if (!correta || !usuario?.ativo) {
       await recusarLogin(req, usuario, email, !usuario ? 'E-mail não cadastrado' : !correta ? 'Senha incorreta' : 'Conta desativada');
       throw new ErroHttp(401, 'E-mail ou senha incorretos.');
     }
-    // Administrador: a sessão só sai depois do código enviado por e-mail (ver mfa.js)
+    // Administrador: a sessão só sai depois do código enviado por e-mail (ver mfa.ts)
     if (exigeMfa(usuario)) return res.json({ mfa: await criarDesafio(pool, req, usuario) });
     await concluirLogin(req, res, usuario, 'senha');
   });
@@ -205,7 +223,7 @@ function rotasAuth({ pool }) {
 
     let dados;
     try {
-      const ticket = await google.verifyIdToken({ idToken: credencial, audience: GOOGLE_CLIENT_ID });
+      const ticket = await google.verifyIdToken({ idToken: credencial, audience: GOOGLE_CLIENT_ID ?? undefined });
       dados = ticket.getPayload();
     } catch {
       throw new ErroHttp(401, 'Não foi possível validar o login com o Google.');
@@ -219,7 +237,7 @@ function rotasAuth({ pool }) {
     if (!usuario) {
       const porEmail = await buscarUsuario(pool, 'email', dados.email);
       if (porEmail && !porEmail.google_id) {
-        const { rows } = await pool.query(
+        const { rows } = await pool.query<UsuarioBanco>(
           'UPDATE usuarios SET google_id = $1, foto_url = COALESCE(foto_url, $2) WHERE id = $3 RETURNING *',
           [dados.sub, dados.picture || null, porEmail.id]
         );
@@ -240,8 +258,10 @@ function rotasAuth({ pool }) {
     const token = req.cookies?.[COOKIE];
     if (!token) throw new ErroHttp(401, 'Sessão encerrada.');
 
-    const resultado = await emTransacao(pool, async (db) => {
-      const { rows } = await db.query('SELECT * FROM sessoes WHERE token_hash = $1 FOR UPDATE', [hashToken(token)]);
+    // Ou deu erro (sessão inválida), ou vem o usuário com a sessão nova
+    type Renovacao = { erro: string } | { erro?: undefined; usuario: UsuarioBanco; nova: Awaited<ReturnType<typeof criarSessao>> };
+    const resultado = await emTransacao(pool, async (db): Promise<Renovacao> => {
+      const { rows } = await db.query<Sessao>('SELECT * FROM sessoes WHERE token_hash = $1 FOR UPDATE', [hashToken(token)]);
       const sessao = rows[0];
       if (!sessao) return { erro: 'Sessão encerrada.' };
 
@@ -268,7 +288,7 @@ function rotasAuth({ pool }) {
       return { usuario, nova };
     });
 
-    if (resultado.erro) {
+    if (resultado.erro !== undefined) {
       res.clearCookie(COOKIE, OPCOES_COOKIE);
       throw new ErroHttp(401, resultado.erro);
     }
@@ -283,7 +303,7 @@ function rotasAuth({ pool }) {
   router.post('/sair', exigirCabecalhoApp, async (req, res) => {
     const token = req.cookies?.[COOKIE];
     if (token) {
-      const { rows } = await pool.query(
+      const { rows } = await pool.query<{ usuario_id: number }>(
         `UPDATE sessoes SET revogado_em = NOW() WHERE token_hash = $1 AND revogado_em IS NULL
          RETURNING usuario_id`,
         [hashToken(token)]
@@ -323,12 +343,12 @@ function rotasAuth({ pool }) {
 
     const hash = await gerarHash(novaSenha);
     const atualizado = await emTransacao(pool, async (db) => {
-      const { rows } = await db.query(
+      const { rows } = await db.query<UsuarioBanco>(
         `UPDATE usuarios SET senha_hash = $1, deve_trocar_senha = FALSE, demo = FALSE, atualizado_em = NOW()
          WHERE id = $2 RETURNING *`,
         [hash, usuario.id]
       );
-      await revogarSessoesDoUsuario(db, usuario.id, req.sessaoId); // derruba as outras sessões
+      await revogarSessoesDoUsuario(db, usuario.id, req.sessaoId ?? null); // derruba as outras sessões
       await auditarAcesso(db, req, 'TROCAR_SENHA', usuario);
       return rows[0];
     });
@@ -348,8 +368,8 @@ const CONTA_DEMO = { nome: 'Usuário Demonstração', email: 'demo@cadastrohub.l
 // Devolve true nesse caso, para o servidor saber que também deve popular os dados de exemplo.
 // - ADMIN_EMAIL vazio: cria a conta de demonstração (administrador, senha pública e fixa).
 // - ADMIN_EMAIL preenchido: cria esse administrador com senha provisória (troca no primeiro login).
-async function criarAdministradorInicial(pool) {
-  const { rows } = await pool.query('SELECT COUNT(*)::int AS total FROM usuarios');
+async function criarAdministradorInicial(pool: Pool): Promise<boolean> {
+  const { rows } = await pool.query<{ total: number }>('SELECT COUNT(*)::int AS total FROM usuarios');
   if (rows[0].total > 0) return false;
 
   const email = process.env.ADMIN_EMAIL;
@@ -374,7 +394,7 @@ async function criarAdministradorInicial(pool) {
   return true;
 }
 
-module.exports = {
+export {
   rotasAuth, autenticar, exigirPapel, criarAdministradorInicial, limparSessoesAntigas,
   revogarSessoesDoUsuario, usuarioPublico,
 };

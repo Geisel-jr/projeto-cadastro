@@ -1,24 +1,28 @@
-const express = require('express');
-const { gerarHash, validarForcaSenha } = require('./senhas');
-const { revogarSessoesDoUsuario, usuarioPublico } = require('./auth');
-const { encerrarDesafios } = require('./mfa');
-const { emTransacao, registrarAuditoria, lerId, ErroHttp } = require('./util');
+import express from 'express';
+import { gerarHash, validarForcaSenha } from './senhas.ts';
+import { revogarSessoesDoUsuario, usuarioPublico } from './auth.ts';
+import { encerrarDesafios } from './mfa.ts';
+import { emTransacao, registrarAuditoria, lerId, ErroHttp } from './util.ts';
+import type { Request } from 'express';
+import type { Pool } from 'pg';
+import type { Banco, DadosAuditoria, ErrosCampos } from './util.ts';
+import type { Papel, UsuarioBanco } from './tipos.ts';
 
-const PAPEIS = ['admin', 'operador'];
+const PAPEIS: string[] = ['admin', 'operador'];
 
 // Dados do usuário para listagem e auditoria (sem hash de senha)
-const resumo = (u) => ({
+const resumo = (u: UsuarioBanco) => ({
   ...usuarioPublico(u),
   ativo: u.ativo,
   ultimoLoginEm: u.ultimo_login_em,
   criadoEm: u.criado_em,
 });
 
-function lerDados(corpo) {
+function lerDados(corpo: Record<string, unknown> | undefined) {
   const nome = String(corpo?.nome ?? '').trim();
   const email = String(corpo?.email ?? '').trim().toLowerCase();
-  const papel = String(corpo?.papel ?? 'operador');
-  const erros = {};
+  const papel = String(corpo?.papel ?? 'operador') as Papel;
+  const erros: ErrosCampos = {};
   if (nome.length < 2 || nome.length > 100) erros.nome = 'Informe o nome (2 a 100 caracteres).';
   if (!/^\S+@\S+\.\S+$/.test(email) || email.length > 150) erros.email = 'E-mail inválido.';
   if (!PAPEIS.includes(papel)) erros.papel = 'Perfil inválido.';
@@ -26,20 +30,20 @@ function lerDados(corpo) {
 }
 
 // Rotas de usuários (/api/usuarios). Montadas atrás de autenticar + exigirPapel('admin').
-function rotasUsuarios({ pool }) {
+function rotasUsuarios({ pool }: { pool: Pool }) {
   const router = express.Router();
 
-  const buscar = async (db, id, bloquear = false) => {
-    const { rows } = await db.query(`SELECT * FROM usuarios WHERE id = $1${bloquear ? ' FOR UPDATE' : ''}`, [id]);
+  const buscar = async (db: Banco, id: number, bloquear = false) => {
+    const { rows } = await db.query<UsuarioBanco>(`SELECT * FROM usuarios WHERE id = $1${bloquear ? ' FOR UPDATE' : ''}`, [id]);
     if (!rows[0]) throw new ErroHttp(404, 'Usuário não encontrado.');
     return rows[0];
   };
 
-  const auditar = (db, req, id, acao, dados) =>
+  const auditar = (db: Banco, req: Request, id: number, acao: string, dados: Pick<DadosAuditoria, 'antes' | 'depois'>) =>
     registrarAuditoria(db, req, { entidade: 'usuarios', registroId: id, acao, ...dados });
 
-  router.get('/', async (req, res) => {
-    const { rows } = await pool.query('SELECT * FROM usuarios ORDER BY ativo DESC, nome');
+  router.get('/', async (_req, res) => {
+    const { rows } = await pool.query<UsuarioBanco>('SELECT * FROM usuarios ORDER BY ativo DESC, nome');
     res.json(rows.map(resumo));
   });
 
@@ -56,7 +60,7 @@ function rotasUsuarios({ pool }) {
 
     const hash = senha ? await gerarHash(senha) : null;
     const usuario = await emTransacao(pool, async (db) => {
-      const { rows } = await db.query(
+      const { rows } = await db.query<UsuarioBanco>(
         `INSERT INTO usuarios (nome, email, senha_hash, papel, deve_trocar_senha, criado_por)
          VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
         [nome, email, hash, papel, Boolean(hash), req.usuario]
@@ -84,7 +88,7 @@ function rotasUsuarios({ pool }) {
       const trocouEmail = email !== antes.email.toLowerCase();
       // Com e-mail novo, a conta Google vinculada (a do e-mail antigo) deixa de entrar;
       // o vínculo é refeito no próximo login com Google pelo e-mail novo.
-      const { rows } = await db.query(
+      const { rows } = await db.query<UsuarioBanco>(
         `UPDATE usuarios SET nome = $1, email = $2, papel = $3, ativo = $4, atualizado_em = NOW(),
                 google_id = CASE WHEN $5 THEN NULL ELSE google_id END
           WHERE id = $6 RETURNING *`,
@@ -125,4 +129,4 @@ function rotasUsuarios({ pool }) {
   return router;
 }
 
-module.exports = { rotasUsuarios };
+export { rotasUsuarios };

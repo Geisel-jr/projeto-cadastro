@@ -1,22 +1,28 @@
 // Envia um e-mail de teste usando a mesma configuração SMTP da API (variáveis SMTP_* do .env).
 // Serve para conferir se o Gmail (ou outro servidor) está configurado certo.
 //
-//   No Docker:  docker compose exec api node testar-email.js seu-email@exemplo.com
-//   Sem Docker: cd api && node testar-email.js seu-email@exemplo.com
-require('dotenv').config({ quiet: true });
-const nodemailer = require('nodemailer');
-const { configuracaoSmtp } = require('./email');
+//   No Docker:  docker compose exec api node testar-email.ts seu-email@exemplo.com
+//   Sem Docker: cd api && node testar-email.ts seu-email@exemplo.com
+import './ambiente.ts'; // carrega o .env (precisa ser o primeiro import)
+import nodemailer from 'nodemailer';
+import { configuracaoSmtp } from './email.ts';
+import { mensagemDoErro } from './util.ts';
 
 const destino = process.argv[2];
 if (!destino) {
-  console.error('Uso: node testar-email.js destino@exemplo.com');
+  console.error('Uso: node testar-email.ts destino@exemplo.com');
   process.exit(1);
 }
 
 const { host, transporte, remetente } = configuracaoSmtp();
-if (!host) {
+if (!host || !transporte) {
   console.error('SMTP_HOST não está definido. Configure as variáveis SMTP_* no .env.');
   process.exit(1);
+}
+
+// Erro do nodemailer: o code diz o tipo (EAUTH = usuário ou senha recusados)
+interface ErroSmtp extends Error {
+  code?: string;
 }
 
 (async () => {
@@ -33,8 +39,8 @@ if (!host) {
     });
     console.log(`✔ E-mail enviado para ${destino} (id ${info.messageId})`);
   } catch (erro) {
-    console.error(`✘ Falhou: ${erro.message}`);
-    if (erro.code === 'EAUTH') {
+    console.error(`✘ Falhou: ${mensagemDoErro(erro)}`);
+    if ((erro as ErroSmtp).code === 'EAUTH') {
       console.error('  Confira SMTP_USER e a senha de app (16 letras) e se a verificação em duas etapas está ativa.');
     }
     process.exit(1);

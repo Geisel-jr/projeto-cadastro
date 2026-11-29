@@ -1,12 +1,16 @@
-const { version } = require('./package.json');
-const { REGRAS_EMPRESA, REGRAS_PESSOA } = require('./validacoes');
-const { TIPOS_DOCUMENTO } = require('./documentos');
+import pacote from './package.json' with { type: 'json' };
+import { REGRAS_EMPRESA, REGRAS_PESSOA } from './validacoes.ts';
+import type { Regra, TipoCampo } from './validacoes.ts';
+import { TIPOS_DOCUMENTO } from './documentos.ts';
+
+// Um pedaço qualquer da especificação OpenAPI (schema, resposta, parâmetro...)
+type Esquema = Record<string, unknown>;
 
 // Descrição da API no formato OpenAPI 3, mostrada pelo Swagger em /api/docs.
 // Os campos de empresa e pessoa saem das mesmas regras de validação da API,
 // então a documentação não fica desatualizada quando um campo muda.
 
-const FORMATOS = {
+const FORMATOS: Partial<Record<TipoCampo, Esquema>> = {
   cnpj: { type: 'string', description: 'CNPJ, com ou sem pontuação', example: '11.222.333/0001-81' },
   cpf: { type: 'string', description: 'CPF, com ou sem pontuação', example: '529.982.247-25' },
   cep: { type: 'string', description: 'CEP, com ou sem traço', example: '01001-000' },
@@ -17,10 +21,10 @@ const FORMATOS = {
   inteiro: { type: 'integer', minimum: 1 },
 };
 
-function schemaDasRegras(regras) {
-  const properties = {};
+function schemaDasRegras(regras: Regra[]): Esquema {
+  const properties: Record<string, Esquema> = {};
   for (const regra of regras) {
-    const campo = { ...(FORMATOS[regra.tipo] || { type: 'string' }) };
+    const campo: Esquema = { ...((regra.tipo && FORMATOS[regra.tipo]) || { type: 'string' }) };
     if (regra.max) campo.maxLength = regra.max;
     if (regra.opcoes) campo.enum = regra.opcoes;
     properties[regra.campo] = campo;
@@ -32,11 +36,11 @@ function schemaDasRegras(regras) {
   };
 }
 
-const json = (schema) => ({ content: { 'application/json': { schema } } });
-const ok = (descricao, schema) => ({ description: descricao, ...(schema && json(schema)) });
-const ref = (nome) => ({ $ref: `#/components/schemas/${nome}` });
-const erros = (...codigos) => Object.fromEntries(codigos.map((c) => [c, { $ref: `#/components/responses/Erro${c}` }]));
-const corpo = (schema) => ({ required: true, ...json(schema) });
+const json = (schema: Esquema) => ({ content: { 'application/json': { schema } } });
+const ok = (descricao: string, schema?: Esquema) => ({ description: descricao, ...(schema && json(schema)) });
+const ref = (nome: string) => ({ $ref: `#/components/schemas/${nome}` });
+const erros = (...codigos: number[]) => Object.fromEntries(codigos.map((c) => [c, { $ref: `#/components/responses/Erro${c}` }]));
+const corpo = (schema: Esquema) => ({ required: true, ...json(schema) });
 const id = (nome = 'id', descricao = 'ID do registro') => ({ name: nome, in: 'path', required: true, schema: { type: 'integer' }, description: descricao });
 const publica = { security: [] };
 const comMotivo = corpo({ type: 'object', required: ['motivo'], properties: { motivo: { type: 'string', minLength: 3, maxLength: 500 } } });
@@ -61,7 +65,7 @@ const LOGIN_OK = {
 };
 
 // CRUD com soft delete, igual para empresas e pessoas
-function rotasCadastro(entidade, singular, schema) {
+function rotasCadastro(entidade: string, singular: string, schema: Esquema): Esquema {
   const tag = entidade === 'empresas' ? 'Empresas' : 'Pessoas';
   return {
     [`/${entidade}`]: {
@@ -128,11 +132,11 @@ const ERROS = {
   503: 'MinIO ou envio de e-mail fora do ar',
 };
 
-module.exports = {
+const especificacao = {
   openapi: '3.0.3',
   info: {
     title: 'CadastroHub API',
-    version,
+    version: pacote.version,
     description: [
       'API de cadastro de empresas, pessoas e documentos, com auditoria.',
       '',
@@ -362,7 +366,7 @@ module.exports = {
     '/auditoria': {
       get: {
         tags: ['Sistema'], summary: 'Todas as ações registradas',
-        parameters: ['entidade', 'acao', 'usuario'].map((nome) => ({ name: nome, in: 'query', schema: { type: 'string' } }))
+        parameters: ['entidade', 'acao', 'usuario'].map((nome): Esquema => ({ name: nome, in: 'query', schema: { type: 'string' } }))
           .concat({ name: 'pagina', in: 'query', schema: { type: 'integer', default: 1 } }),
         responses: { 200: ok('Ações'), ...erros(401) },
       },
@@ -370,3 +374,5 @@ module.exports = {
     '/resumo': { get: { tags: ['Sistema'], summary: 'Números do painel', responses: { 200: ok('Totais'), ...erros(401) } } },
   },
 };
+
+export default especificacao;

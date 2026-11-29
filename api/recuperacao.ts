@@ -1,36 +1,49 @@
-const crypto = require('crypto');
-const express = require('express');
-const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
-const { gerarHash, validarForcaSenha } = require('./senhas');
-const { hashToken } = require('./tokens');
-const { revogarSessoesDoUsuario } = require('./auth');
-const { enviarLinkRecuperacao, avisarSenhaAlterada } = require('./email');
-const { emTransacao, registrarAuditoria, mascararEmail, ErroHttp } = require('./util');
+import crypto from 'node:crypto';
+import express from 'express';
+import { rateLimit, ipKeyGenerator } from 'express-rate-limit';
+import { gerarHash, validarForcaSenha } from './senhas.ts';
+import { hashToken } from './tokens.ts';
+import { revogarSessoesDoUsuario } from './auth.ts';
+import { enviarLinkRecuperacao, avisarSenhaAlterada } from './email.ts';
+import { emTransacao, registrarAuditoria, mascararEmail, mensagemDoErro, ErroHttp } from './util.ts';
+import type { Request } from 'express';
+import type { Pool } from 'pg';
+import type { Banco } from './util.ts';
+import type { UsuarioBanco } from './tipos.ts';
+
+// Pedido de recuperação em aberto (tabela redefinicoes_senha), com os dados do usuário
+interface Pedido {
+  id: number;
+  usuario_id: number;
+  nome: string;
+  email: string;
+  ativo: boolean;
+}
 
 const MINUTOS_VALIDADE = 30;
 
-const limitar = (limite) => rateLimit({
+const limitar = (limite: number) => rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: limite,
   standardHeaders: 'draft-8',
   legacyHeaders: false,
   keyGenerator: (req) => ipKeyGenerator(req.ipOrigem),
-  handler: (req, res) => res.status(429).json({ error: 'Muitas tentativas. Aguarde alguns minutos e tente de novo.' }),
+  handler: (_req, res) => res.status(429).json({ error: 'Muitas tentativas. Aguarde alguns minutos e tente de novo.' }),
 });
 
 // Recuperação de senha por e-mail (rotas públicas em /api/auth)
-function rotasRecuperacao({ pool }) {
+function rotasRecuperacao({ pool }: { pool: Pool }) {
   const router = express.Router();
 
-  const auditar = (db, req, usuario, acao) =>
+  const auditar = (db: Banco, req: Pick<Request, 'ipOrigem'>, usuario: Pick<UsuarioBanco, 'id' | 'nome'>, acao: string) =>
     registrarAuditoria(db, req, {
       entidade: 'usuarios', registroId: usuario.id, acao, usuario: usuario.nome, usuarioId: usuario.id,
     });
 
   // Procura um pedido válido (existe, não usado, não vencido) a partir do código do link
-  const buscarPedido = async (db, token, bloquear = false) => {
+  const buscarPedido = async (db: Banco, token: string, bloquear = false): Promise<Pedido | null> => {
     if (!token || token.length > 100) return null;
-    const { rows } = await db.query(
+    const { rows } = await db.query<Pedido>(
       `SELECT r.id, r.usuario_id, u.nome, u.email, u.ativo
          FROM redefinicoes_senha r JOIN usuarios u ON u.id = r.usuario_id
         WHERE r.token_hash = $1 AND r.usado_em IS NULL AND r.expira_em > NOW()
@@ -41,8 +54,8 @@ function rotasRecuperacao({ pool }) {
   };
 
   // Gera o código, invalida pedidos anteriores e envia o e-mail
-  async function processarPedido(email, req) {
-    const { rows } = await pool.query('SELECT * FROM usuarios WHERE LOWER(email) = LOWER($1)', [email]);
+  async function processarPedido(email: string, req: Pick<Request, 'ipOrigem'>) {
+    const { rows } = await pool.query<UsuarioBanco>('SELECT * FROM usuarios WHERE LOWER(email) = LOWER($1)', [email]);
     const usuario = rows[0];
     if (!usuario?.ativo) return; // e-mail desconhecido ou conta desativada: nada acontece
 
@@ -67,7 +80,7 @@ function rotasRecuperacao({ pool }) {
 
     const dadosRequisicao = { ipOrigem: req.ipOrigem };
     setImmediate(() => {
-      processarPedido(email, dadosRequisicao).catch((erro) => console.error('Erro na recuperação de senha:', erro.message));
+      processarPedido(email, dadosRequisicao).catch((erro) => console.error('Erro na recuperação de senha:', mensagemDoErro(erro)));
     });
     res.status(202).json({ mensagem: 'Se houver uma conta com esse e-mail, enviamos um link para criar uma nova senha.' });
   });
@@ -91,7 +104,7 @@ function rotasRecuperacao({ pool }) {
       const pedido = await buscarPedido(db, token, true);
       if (!pedido) throw new ErroHttp(400, 'Este link é inválido ou expirou.');
 
-      const { rows } = await db.query(
+      const { rows } = await db.query<UsuarioBanco>(
         `UPDATE usuarios SET senha_hash = $1, deve_trocar_senha = FALSE, demo = FALSE, atualizado_em = NOW()
          WHERE id = $2 RETURNING *`,
         [hash, pedido.usuario_id]
@@ -102,7 +115,7 @@ function rotasRecuperacao({ pool }) {
       return rows[0];
     });
 
-    avisarSenhaAlterada(usuario).catch((erro) => console.error('Erro ao avisar troca de senha:', erro.message));
+    avisarSenhaAlterada(usuario).catch((erro) => console.error('Erro ao avisar troca de senha:', mensagemDoErro(erro)));
     res.json({ mensagem: 'Senha alterada. Entre com a nova senha.' });
   });
 
@@ -110,7 +123,7 @@ function rotasRecuperacao({ pool }) {
 }
 
 // Hard delete: pedidos vencidos há mais de 7 dias não têm valor (a auditoria registra pedido e uso)
-const limparPedidosAntigos = (pool) =>
+const limparPedidosAntigos = (pool: Pool) =>
   pool.query("DELETE FROM redefinicoes_senha WHERE expira_em < NOW() - INTERVAL '7 days'").catch(() => {});
 
-module.exports = { rotasRecuperacao, limparPedidosAntigos };
+export { rotasRecuperacao, limparPedidosAntigos };

@@ -4,10 +4,14 @@
 //   Rodar: npm run test:integracao   (dentro da pasta api; veja docs/operacao.md)
 //   Conexão: TESTE_DB_HOST, TESTE_DB_PORT, TESTE_DB_USER e TESTE_DB_PASSWORD
 //            (padrão: localhost, 5432, postgres, postgres)
-const { test, before, after } = require('node:test');
-const assert = require('node:assert/strict');
-const { once } = require('node:events');
-const { Client } = require('pg');
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import pg from 'pg';
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+
+const { Client } = pg;
 
 const BANCO = 'cadastros_teste';
 const conexao = {
@@ -17,7 +21,7 @@ const conexao = {
   password: process.env.TESTE_DB_PASSWORD || 'postgres',
 };
 
-// A API lê a configuração ao carregar: precisa estar pronta antes do require('../app')
+// A API lê a configuração ao carregar: precisa estar pronta antes do import('../app.ts')
 Object.assign(process.env, {
   DATABASE_HOST: conexao.host,
   DATABASE_PORT: String(conexao.port),
@@ -34,12 +38,12 @@ const SENHA = 'SenhaTeste1';
 const EMPRESA = { nome: 'Padaria São João Ltda', cnpj: '11.222.333/0001-81', email: 'contato@padaria.com', telefone: '(11) 3333-4444', cep: '01001-000' };
 const PESSOA = { nome: 'João Ninguém', cpf: '529.982.247-25', email: 'joao@email.com', telefone: '(11) 98888-7777', dataNascimento: '1990-05-10', profissao: 'QA' };
 
-let servidor;
-let base;
-let pool;
-const emails = []; // e-mails que a API teria enviado
-const tokens = {};
-const ids = {};
+let servidor: Server | undefined;
+let base: string;
+let pool: pg.Pool;
+const emails: string[] = []; // e-mails que a API teria enviado
+const tokens: Record<string, string> = {};
+const ids: Record<string, number> = {};
 
 before(async () => {
   // Banco zerado a cada execução
@@ -57,11 +61,12 @@ before(async () => {
   };
   console.warn = () => {}; // aviso de SMTP não configurado (esperado aqui)
 
-  const { migrar } = require('../db');
-  ({ pool } = require('../db'));
-  const { app } = require('../app');
-  const { gerarHash } = require('../senhas');
-  await migrar();
+  // import() aqui dentro, e não no topo: a API só pode carregar depois das variáveis acima
+  const db = await import('../db.ts');
+  pool = db.pool;
+  const { app } = await import('../app.ts');
+  const { gerarHash } = await import('../senhas.ts');
+  await db.migrar();
   const hash = await gerarHash(SENHA);
   await pool.query(
     `INSERT INTO usuarios (nome, email, senha_hash, papel, criado_por) VALUES
@@ -72,7 +77,7 @@ before(async () => {
 
   servidor = app.listen(0);
   await once(servidor, 'listening');
-  base = `http://localhost:${servidor.address().port}/api`;
+  base = `http://localhost:${(servidor.address() as AddressInfo).port}/api`;
 });
 
 after(async () => {
@@ -80,21 +85,29 @@ after(async () => {
   await pool?.end();
 });
 
-async function chamar(metodo, caminho, { token, corpo } = {}) {
+// "dados" é o JSON da resposta. Cada rota devolve um formato diferente e o teste confere os
+// valores um a um, por isso aqui ele fica sem tipo (any) de propósito.
+interface Resposta {
+  status: number;
+  dados: any; // eslint-disable-line @typescript-eslint/no-explicit-any
+  headers: Headers;
+}
+
+async function chamar(metodo: string, caminho: string, { token, corpo }: { token?: string; corpo?: unknown } = {}): Promise<Resposta> {
   const resposta = await fetch(base + caminho, {
     method: metodo,
     headers: { 'Content-Type': 'application/json', ...(token && { Authorization: `Bearer ${token}` }) },
     body: corpo === undefined ? undefined : JSON.stringify(corpo),
   });
   const texto = await resposta.text();
-  let dados = texto;
+  let dados: unknown = texto;
   try { dados = JSON.parse(texto); } catch { /* CSV ou corpo vazio */ }
   return { status: resposta.status, dados, headers: resposta.headers };
 }
 
 const ultimoCodigo = () => emails.at(-1)?.match(/Código: (\d{6})/)?.[1];
 
-async function entrar(email) {
+async function entrar(email: string): Promise<string> {
   const login = await chamar('POST', '/auth/login', { corpo: { email, senha: SENHA } });
   assert.equal(login.status, 200);
   if (!login.dados.mfa) return login.dados.tokenAcesso;
@@ -117,7 +130,7 @@ test('administrador só entra com o código enviado por e-mail, e o código vale
   assert.equal(login.dados.tokenAcesso, undefined, 'a senha sozinha não pode entregar a sessão');
   const { desafio } = login.dados.mfa;
   const codigo = ultimoCodigo();
-  assert.match(codigo, /^\d{6}$/);
+  assert.match(codigo ?? '', /^\d{6}$/);
 
   const errado = await chamar('POST', '/auth/mfa', { corpo: { desafio, codigo: codigo === '000000' ? '111111' : '000000' } });
   assert.equal(errado.status, 401);
@@ -158,8 +171,8 @@ test('empresa: validação, CNPJ duplicado, edição, exclusão com motivo e res
 
   assert.equal((await chamar('POST', `/empresas/${ids.empresa}/restaurar`, { token })).status, 200);
   const historico = await chamar('GET', `/empresas/${ids.empresa}/historico`, { token });
-  assert.deepEqual(historico.dados.map((h) => h.acao).reverse(), ['CRIAR', 'EDITAR', 'EXCLUIR', 'RESTAURAR']);
-  assert.ok(historico.dados.every((h) => h.usuario === 'Operador Teste'));
+  assert.deepEqual(historico.dados.map((h: { acao: string }) => h.acao).reverse(), ['CRIAR', 'EDITAR', 'EXCLUIR', 'RESTAURAR']);
+  assert.ok(historico.dados.every((h: { usuario: string }) => h.usuario === 'Operador Teste'));
 });
 
 test('a auditoria não pode ser alterada nem apagada, nem direto no banco', async () => {
@@ -181,10 +194,10 @@ test('pessoa: CPF mascarado na lista, completo ao abrir, e a abertura fica na au
   await chamar('GET', `/pessoas/${ids.pessoa}`, { token }); // abrir de novo logo em seguida não duplica o registro
 
   const historico = await chamar('GET', `/pessoas/${ids.pessoa}/historico`, { token });
-  assert.equal(historico.dados.filter((h) => h.acao === 'VISUALIZAR').length, 1);
+  assert.equal(historico.dados.filter((h: { acao: string }) => h.acao === 'VISUALIZAR').length, 1);
   // Na linha do tempo geral as aberturas só aparecem quando filtradas
   const geral = await chamar('GET', '/auditoria', { token });
-  assert.ok(!geral.dados.itens.some((h) => h.acao === 'VISUALIZAR'));
+  assert.ok(!geral.dados.itens.some((h: { acao: string }) => h.acao === 'VISUALIZAR'));
   const filtrada = await chamar('GET', '/auditoria?acao=VISUALIZAR', { token });
   assert.equal(filtrada.dados.itens.length, 1);
 });
@@ -208,15 +221,20 @@ test('pessoa não pode ser ligada a uma empresa excluída', async () => {
 test('exportação gera uma planilha que o Excel abre e fica registrada na auditoria', async () => {
   const resposta = await chamar('GET', '/pessoas/exportar', { token: tokens.operador });
   assert.equal(resposta.status, 200);
-  assert.match(resposta.headers.get('content-type'), /text\/csv/);
-  assert.match(resposta.headers.get('content-disposition'), /pessoas-\d{4}-\d{2}-\d{2}\.csv/);
-  const [cabecalho, linha] = resposta.dados.replace(/^﻿/, '').split('\r\n');
+  assert.match(resposta.headers.get('content-type') ?? '', /text\/csv/);
+  assert.match(resposta.headers.get('content-disposition') ?? '', /pessoas-\d{4}-\d{2}-\d{2}\.csv/);
+  const [cabecalho, linha] = resposta.dados.split('\r\n');
   assert.ok(cabecalho.startsWith('Nome;Nome social;CPF;'));
   assert.ok(linha.includes('529.982.247-25'), 'a planilha leva o CPF completo');
 
   const auditoria = await chamar('GET', '/auditoria?acao=EXPORTAR', { token: tokens.operador });
   assert.equal(auditoria.dados.itens.length, 1);
   assert.equal(auditoria.dados.itens[0].dadosNovos.total, 1);
+
+  // O BOM no começo (bytes EF BB BF) faz o Excel ler os acentos. O response.text() do fetch
+  // remove o BOM sozinho, por isso a conferência é nos bytes crus.
+  const bruto = await fetch(`${base}/pessoas/exportar`, { headers: { Authorization: `Bearer ${tokens.operador}` } });
+  assert.deepEqual([...new Uint8Array(await bruto.arrayBuffer()).slice(0, 3)], [0xef, 0xbb, 0xbf]);
 });
 
 test('aviso de vencimentos: só administrador manda, e só quando há documentos para avisar', async () => {
@@ -245,7 +263,7 @@ test('fila: sem RabbitMQ, o pedido é recusado com 503 e o cadastro da empresa c
 });
 
 test('worker: CNPJ encontrado manda os dados para o e-mail da empresa', async () => {
-  const { processarPedido } = require('../worker');
+  const { processarPedido } = await import('../worker.ts');
   const antes = emails.length;
   const resultado = await processarPedido(pool, { cnpj: EMPRESA.cnpj, solicitadoPor: 'Operador Teste' });
   assert.deepEqual(resultado.para, ['contato@padaria.com']);
@@ -255,7 +273,7 @@ test('worker: CNPJ encontrado manda os dados para o e-mail da empresa', async ()
 });
 
 test('worker: CNPJ não encontrado ou de empresa excluída avisa os administradores', async () => {
-  const { processarPedido } = require('../worker');
+  const { processarPedido } = await import('../worker.ts');
   const antes = emails.length;
   const naoExiste = await processarPedido(pool, { cnpj: '99.999.999/0001-99', solicitadoPor: 'Operador Teste' });
   assert.deepEqual(naoExiste.para, ['admin@teste.local']);
@@ -264,4 +282,119 @@ test('worker: CNPJ não encontrado ou de empresa excluída avisa os administrado
   const enviados = emails.slice(antes).join('\n');
   assert.match(enviados, /Para: admin@teste\.local \| Assunto: CNPJ não encontrado: 99\.999\.999\/0001-99/);
   assert.match(enviados, /Pedido feito por: Operador Teste/);
+});
+
+// ---------- Gestão de usuários (só administrador) ----------
+
+const NOVO = { nome: 'Carla Nova', email: 'carla@teste.local', papel: 'operador' };
+
+test('usuários: dados inválidos, senha fraca e e-mail repetido são recusados', async () => {
+  const token = tokens.admin;
+  const invalido = await chamar('POST', '/usuarios', { token, corpo: { nome: 'C', email: 'sem-arroba', papel: 'chefe' } });
+  assert.equal(invalido.status, 400);
+  assert.deepEqual(Object.keys(invalido.dados.erros).sort(), ['email', 'nome', 'papel']);
+
+  const fraca = await chamar('POST', '/usuarios', { token, corpo: { ...NOVO, senha: '12345678' } });
+  assert.equal(fraca.status, 400);
+  assert.ok(fraca.dados.erros.senha);
+
+  const repetido = await chamar('POST', '/usuarios', { token, corpo: { ...NOVO, email: 'OPERADOR@teste.local', senha: 'Provisoria1' } });
+  assert.equal(repetido.status, 409);
+});
+
+test('usuários: senha provisória obriga a troca no primeiro acesso', async () => {
+  const criado = await chamar('POST', '/usuarios', { token: tokens.admin, corpo: { ...NOVO, senha: 'Provisoria1' } });
+  assert.equal(criado.status, 201);
+  ids.usuario = criado.dados.id;
+
+  const login = await chamar('POST', '/auth/login', { corpo: { email: NOVO.email, senha: 'Provisoria1' } });
+  assert.equal(login.status, 200);
+  const provisorio = login.dados.tokenAcesso;
+  assert.equal((await chamar('GET', '/empresas', { token: provisorio })).status, 403, 'senha provisória bloqueia os cadastros');
+
+  const igual = await chamar('POST', '/auth/trocar-senha', { token: provisorio, corpo: { senhaAtual: 'Provisoria1', novaSenha: 'Provisoria1' } });
+  assert.equal(igual.status, 400, 'a nova senha precisa ser diferente');
+  const atualErrada = await chamar('POST', '/auth/trocar-senha', { token: provisorio, corpo: { senhaAtual: 'Errada123', novaSenha: 'Definitiva2' } });
+  assert.equal(atualErrada.status, 400);
+
+  const trocada = await chamar('POST', '/auth/trocar-senha', { token: provisorio, corpo: { senhaAtual: 'Provisoria1', novaSenha: 'Definitiva2' } });
+  assert.equal(trocada.status, 200);
+  tokens.novo = trocada.dados.tokenAcesso;
+  assert.equal((await chamar('GET', '/empresas', { token: tokens.novo })).status, 200);
+});
+
+test('usuários: administrador não se tranca para fora, e conta desativada perde o acesso', async () => {
+  const eu = await chamar('GET', '/auth/eu', { token: tokens.admin });
+  const contaAdmin = { nome: eu.dados.nome, email: eu.dados.email, papel: 'admin' };
+  const semAdmin = await chamar('PUT', `/usuarios/${eu.dados.id}`, { token: tokens.admin, corpo: { ...contaAdmin, papel: 'operador' } });
+  assert.equal(semAdmin.status, 400);
+  const desativado = await chamar('PUT', `/usuarios/${eu.dados.id}`, { token: tokens.admin, corpo: { ...contaAdmin, ativo: false } });
+  assert.equal(desativado.status, 400);
+
+  assert.equal((await chamar('PUT', '/usuarios/99999', { token: tokens.admin, corpo: NOVO })).status, 404);
+  const desativar = await chamar('PUT', `/usuarios/${ids.usuario}`, { token: tokens.admin, corpo: { ...NOVO, ativo: false } });
+  assert.equal(desativar.status, 200);
+  assert.equal(desativar.dados.ativo, false);
+  assert.equal((await chamar('GET', '/auth/eu', { token: tokens.novo })).status, 401, 'conta desativada cai na hora');
+  assert.equal((await chamar('POST', '/auth/login', { corpo: { email: NOVO.email, senha: 'Definitiva2' } })).status, 401);
+});
+
+test('usuários: administrador define senha provisória, e tudo fica na auditoria', async () => {
+  const fraca = await chamar('POST', `/usuarios/${ids.usuario}/redefinir-senha`, { token: tokens.admin, corpo: { senha: 'curta' } });
+  assert.equal(fraca.status, 400);
+  const ok = await chamar('POST', `/usuarios/${ids.usuario}/redefinir-senha`, { token: tokens.admin, corpo: { senha: 'Provisoria3' } });
+  assert.equal(ok.status, 204);
+
+  const { rows } = await pool.query(
+    "SELECT acao, usuario FROM auditoria WHERE entidade = 'usuarios' AND registro_id = $1 ORDER BY id",
+    [ids.usuario]
+  );
+  // Inclui os logins: o que deu certo e o recusado depois que a conta foi desativada
+  assert.deepEqual(rows.map((r) => r.acao), ['CRIAR', 'LOGIN', 'TROCAR_SENHA', 'EDITAR', 'LOGIN_FALHOU', 'REDEFINIR_SENHA']);
+  assert.equal(rows.at(-1).usuario, 'Admin Teste');
+});
+
+// ---------- Recuperação de senha pelo link do e-mail ----------
+
+// O pedido é processado depois da resposta: espera o e-mail aparecer e devolve o código do link
+async function esperarLink(email: string, desde: number): Promise<string | null> {
+  for (let i = 0; i < 40; i++) {
+    const mensagem = emails.slice(desde).find((m) => m.includes(`Para: ${email}`) && m.includes('redefinir-senha?token='));
+    const codigo = mensagem?.match(/redefinir-senha\?token=([^\s]+)/)?.[1];
+    if (codigo) return decodeURIComponent(codigo);
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  return null;
+}
+
+test('recuperação: e-mail desconhecido recebe a mesma resposta e nenhuma mensagem', async () => {
+  assert.equal((await chamar('POST', '/auth/esqueci', { corpo: { email: 'nao-e-email' } })).status, 400);
+  const antes = emails.length;
+  const resposta = await chamar('POST', '/auth/esqueci', { corpo: { email: 'ninguem@teste.local' } });
+  assert.equal(resposta.status, 202);
+  assert.equal(await esperarLink('ninguem@teste.local', antes), null);
+});
+
+test('recuperação: link vale uma vez, troca a senha, e um pedido novo cancela o anterior', async () => {
+  const antes = emails.length;
+  assert.equal((await chamar('POST', '/auth/esqueci', { corpo: { email: 'operador@teste.local' } })).status, 202);
+  const primeiro = await esperarLink('operador@teste.local', antes);
+  assert.ok(primeiro, 'o link chega por e-mail');
+
+  const meio = emails.length;
+  await chamar('POST', '/auth/esqueci', { corpo: { email: 'operador@teste.local' } });
+  const segundo = await esperarLink('operador@teste.local', meio);
+  assert.notEqual(segundo, primeiro);
+  assert.equal((await chamar('POST', '/auth/redefinir/verificar', { corpo: { token: primeiro } })).status, 400, 'o link antigo deixou de valer');
+
+  const verificar = await chamar('POST', '/auth/redefinir/verificar', { corpo: { token: segundo } });
+  assert.equal(verificar.status, 200);
+  assert.equal(verificar.dados.email, 'op***@teste.local');
+
+  assert.equal((await chamar('POST', '/auth/redefinir', { corpo: { token: segundo, novaSenha: 'fraca' } })).status, 400);
+  assert.equal((await chamar('POST', '/auth/redefinir', { corpo: { token: segundo, novaSenha: 'Recuperada9' } })).status, 200);
+  assert.equal((await chamar('POST', '/auth/redefinir', { corpo: { token: segundo, novaSenha: 'OutraSenha8' } })).status, 400, 'o link não vale duas vezes');
+
+  assert.equal((await chamar('POST', '/auth/login', { corpo: { email: 'operador@teste.local', senha: SENHA } })).status, 401);
+  assert.equal((await chamar('POST', '/auth/login', { corpo: { email: 'operador@teste.local', senha: 'Recuperada9' } })).status, 200);
 });

@@ -1,0 +1,29 @@
+{
+  // O Node 24 roda os arquivos .ts direto (ele só apaga os tipos antes de executar).
+  // Por isso o TypeScript aqui não gera nada: só confere os tipos (npm run tipos).
+  "compilerOptions": {
+    "target": "es2024",
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "lib": ["es2024"],
+    "types": ["node"],
+    "noEmit": true,
+
+    // Regras para o código rodar no Node sem compilação:
+    "allowImportingTsExtensions": true, // import './util.ts' (com a extensão, como o Node exige)
+    "erasableSyntaxOnly": true, // só sintaxe que pode ser apagada (sem enum, namespace...)
+    "verbatimModuleSyntax": true, // tipos importados com "import type"
+
+    // Checagem rigorosa
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitOverride": true,
+
+    "resolveJsonModule": true,
+    "skipLibCheck": true
+  },
+  "include": ["**/*.ts"],
+  "exclude": ["node_modules"]
+}

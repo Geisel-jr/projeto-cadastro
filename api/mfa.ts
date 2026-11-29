@@ -1,7 +1,26 @@
-const crypto = require('crypto');
-const { hashToken, assinar } = require('./tokens');
-const { enviarCodigoAcesso } = require('./email');
-const { emTransacao, mascararEmail, ErroHttp } = require('./util');
+import crypto from 'node:crypto';
+import { hashToken, assinar } from './tokens.ts';
+import { enviarCodigoAcesso } from './email.ts';
+import { emTransacao, mascararEmail, mensagemDoErro, ErroHttp } from './util.ts';
+import type { Request } from 'express';
+import type { Pool } from 'pg';
+import type { Banco } from './util.ts';
+import type { Destinatario, UsuarioBanco } from './tipos.ts';
+
+// Linha da tabela desafios_mfa (migration 007), com o nome e o e-mail do usuário
+interface Desafio extends Destinatario {
+  id: number;
+  usuario_id: number;
+  desafio_hash: string;
+  codigo_hash: string;
+  tentativas: number;
+  envios: number;
+  enviado_em: Date;
+}
+
+// Resultado da conferência do código: certo ({ usuarioId }) ou errado ({ status, erro })
+type Conferencia = { usuarioId: number; status?: undefined; erro?: undefined }
+  | { usuarioId?: number; status: number; erro: string };
 
 // Verificação em duas etapas (MFA) por e-mail para administradores: depois da senha certa,
 // a API envia um código de 6 dígitos e só cria a sessão quando ele é digitado. Quem descobriu
@@ -20,20 +39,20 @@ const ENCERRADO = 'Este código expirou. Entre de novo para receber outro.';
 
 // A conta de demonstração fica de fora: a senha dela é pública (aparece na tela de login) e o
 // e-mail não existe, então o código não protegeria nada e só impediria a entrada.
-const exigeMfa = (usuario) => ATIVO && usuario.papel === 'admin' && !usuario.demo;
+const exigeMfa = (usuario: Pick<UsuarioBanco, 'papel' | 'demo'>): boolean => ATIVO && usuario.papel === 'admin' && !usuario.demo;
 
-const gerarCodigo = () => String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+const gerarCodigo = (): string => String(crypto.randomInt(0, 1000000)).padStart(6, '0');
 
 // O HMAC inclui o desafio: o mesmo código em outro desafio dá outro valor
-const hashCodigo = (desafioHash, codigo) => assinar(`${desafioHash}:${codigo}`);
+const hashCodigo = (desafioHash: string, codigo: string): string => assinar(`${desafioHash}:${codigo}`);
 
-const iguais = (a, b) => crypto.timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex'));
+const iguais = (a: string, b: string): boolean => crypto.timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex'));
 
 // Desafio em aberto (não usado, não vencido). FOR UPDATE: tentativas simultâneas entram
 // em fila, então ninguém consegue testar códigos em paralelo além do limite.
-async function buscarDesafio(db, desafio) {
+async function buscarDesafio(db: Banco, desafio: string): Promise<Desafio | null> {
   if (!desafio || desafio.length > 100) return null;
-  const { rows } = await db.query(
+  const { rows } = await db.query<Desafio>(
     `SELECT d.*, u.nome, u.email
        FROM desafios_mfa d JOIN usuarios u ON u.id = d.usuario_id
       WHERE d.desafio_hash = $1 AND d.usado_em IS NULL AND d.expira_em > NOW()
@@ -43,23 +62,23 @@ async function buscarDesafio(db, desafio) {
   return rows[0] || null;
 }
 
-async function enviarCodigo(usuario, codigo) {
+async function enviarCodigo(usuario: Destinatario, codigo: string): Promise<void> {
   try {
     await enviarCodigoAcesso(usuario, codigo, MINUTOS_VALIDADE);
   } catch (erro) {
-    console.error('Erro ao enviar o código de acesso:', erro.message);
+    console.error('Erro ao enviar o código de acesso:', mensagemDoErro(erro));
     throw new ErroHttp(503, 'Não foi possível enviar o código de acesso. Tente de novo em instantes.');
   }
 }
 
 // 1ª etapa concluída (senha certa): cria o desafio e envia o código por e-mail
-async function criarDesafio(pool, req, usuario) {
+async function criarDesafio(pool: Pool, req: Request, usuario: Pick<UsuarioBanco, 'id' | 'nome' | 'email'>) {
   const desafio = crypto.randomBytes(32).toString('base64url');
   const desafioHash = hashToken(desafio);
   const codigo = gerarCodigo();
 
   await emTransacao(pool, async (db) => {
-    const { rows } = await db.query(
+    const { rows } = await db.query<{ total: number }>(
       "SELECT COUNT(*)::int AS total FROM desafios_mfa WHERE usuario_id = $1 AND criado_em > NOW() - INTERVAL '15 minutes'",
       [usuario.id]
     );
@@ -87,7 +106,7 @@ async function criarDesafio(pool, req, usuario) {
 
 // 2ª etapa: confere o código. Devolve { usuarioId } quando está certo ou { status, erro }.
 // Não lança erro de propósito: o contador de tentativas precisa ser gravado (sem rollback).
-async function conferirCodigo(pool, desafio, codigo) {
+async function conferirCodigo(pool: Pool, desafio: string, codigo: string): Promise<Conferencia> {
   return emTransacao(pool, async (db) => {
     const registro = await buscarDesafio(db, desafio);
     if (!registro) return { status: 410, erro: ENCERRADO };
@@ -114,7 +133,7 @@ async function conferirCodigo(pool, desafio, codigo) {
 }
 
 // Envia um código novo para o mesmo desafio (o anterior deixa de valer)
-async function reenviarCodigo(pool, desafio) {
+async function reenviarCodigo(pool: Pool, desafio: string) {
   const codigo = gerarCodigo();
   const registro = await emTransacao(pool, async (db) => {
     const atual = await buscarDesafio(db, desafio);
@@ -139,12 +158,12 @@ async function reenviarCodigo(pool, desafio) {
 }
 
 // Encerra os códigos pendentes de um usuário (senha trocada, conta desativada, e-mail alterado...)
-const encerrarDesafios = (db, usuarioId) =>
+const encerrarDesafios = (db: Banco, usuarioId: number) =>
   db.query('UPDATE desafios_mfa SET usado_em = NOW() WHERE usuario_id = $1 AND usado_em IS NULL', [usuarioId]);
 
 // Hard delete: desafios vencidos há mais de 7 dias não têm valor de auditoria
 // (os logins, certos e errados, ficam na tabela "auditoria").
-const limparDesafiosAntigos = (pool) =>
+const limparDesafiosAntigos = (pool: Pool) =>
   pool.query("DELETE FROM desafios_mfa WHERE expira_em < NOW() - INTERVAL '7 days'").catch(() => {});
 
-module.exports = { exigeMfa, criarDesafio, conferirCodigo, reenviarCodigo, encerrarDesafios, limparDesafiosAntigos };
+export { exigeMfa, criarDesafio, conferirCodigo, reenviarCodigo, encerrarDesafios, limparDesafiosAntigos };

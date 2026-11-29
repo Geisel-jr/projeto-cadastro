@@ -72,13 +72,20 @@ Precisa do Node.js 24 (a versão está no arquivo `.nvmrc`) e de um PostgreSQL.
 
 ```bash
 npm test                       # front-end (Vitest)
-cd api && npm test             # API: senhas, tokens e documentação
+npm run lint                   # front-end: confere o código com o ESLint
+cd api && npm test             # API: validações, senhas, tokens, funções auxiliares e documentação
 cd api && npm run test:integracao   # API de verdade conversando com um banco de teste
+cd api && npm run test:cobertura    # os dois juntos, com o relatório de cobertura
+cd api && npm run lint         # API: confere o código com o ESLint
+cd api && npm run tipos        # API: confere os tipos com o TypeScript
 ```
+
+São 100 testes: 29 no front e 71 na API (52 de unidade e 19 de integração).
 
 Os testes de integração sobem a API e testam as regras pelo HTTP: login e código de acesso, permissões,
 cadastro com validação e CNPJ duplicado, exclusão e restauração, auditoria que não pode ser apagada,
-CPF mascarado, exportação e aviso de vencimentos. Eles precisam de um PostgreSQL. O jeito mais simples é
+CPF mascarado, exportação, aviso de vencimentos, gestão de usuários (senha provisória, conta desativada)
+e recuperação de senha pelo link do e-mail. Eles precisam de um PostgreSQL. O jeito mais simples é
 subir um só para isso:
 
 ```bash
@@ -89,8 +96,11 @@ docker stop pg-teste
 
 Eles criam e apagam um banco chamado `cadastros_teste` e nunca mexem no `cadastros_db`.
 
-No GitHub Actions, a cada push, o CI roda esses testes, sobe o sistema inteiro no Docker e testa login,
-cadastros, documentos, backup, recuperação de senha e o código de acesso.
+A cobertura mostra quanto do código da API os testes exercitam. Hoje está em 84% das linhas. O comando
+`test:cobertura` falha se ela cair abaixo de 80%, assim ninguém tira testes sem perceber.
+
+No GitHub Actions, a cada push, o CI passa o ESLint, confere os tipos, roda esses testes com a cobertura, sobe o sistema
+inteiro no Docker e testa login, cadastros, documentos, backup, recuperação de senha e o código de acesso.
 
 ## Pastas do projeto
 
@@ -103,31 +113,35 @@ cadastros, documentos, backup, recuperação de senha e o código de acesso.
 │   ├── sessao.js         # Token de acesso em memória e renovação automática
 │   ├── rotas.js          # Endereços das páginas e título da aba
 │   └── api.js            # Chamadas à API
-├── api/                  # API Node.js/Express
-│   ├── server.js         # Liga a API: migrations, primeiro usuário, seed e tarefas agendadas
-│   ├── app.js            # Rotas, segurança, auditoria e tratamento de erros
-│   ├── auth.js           # Login (senha e Google), sessões e proteção das rotas
-│   ├── usuarios.js       # Gestão de usuários (administrador)
-│   ├── recuperacao.js    # Esqueci minha senha (link por e-mail)
-│   ├── mfa.js            # Código de acesso por e-mail
-│   ├── email.js          # Envio de e-mails (SMTP / Mailpit)
-│   ├── senhas.js         # Hash e regras de senha (scrypt)
-│   ├── tokens.js         # JWT de acesso e refresh tokens
+├── api/                  # API Node.js/Express em TypeScript (o Node 24 roda os .ts direto)
+│   ├── server.ts         # Liga a API: migrations, primeiro usuário, seed e tarefas agendadas
+│   ├── app.ts            # Rotas, segurança, auditoria e tratamento de erros
+│   ├── auth.ts           # Login (senha e Google), sessões e proteção das rotas
+│   ├── usuarios.ts       # Gestão de usuários (administrador)
+│   ├── recuperacao.ts    # Esqueci minha senha (link por e-mail)
+│   ├── mfa.ts            # Código de acesso por e-mail
+│   ├── email.ts          # Envio de e-mails (SMTP / Mailpit)
+│   ├── senhas.ts         # Hash e regras de senha (scrypt)
+│   ├── tokens.ts         # JWT de acesso e refresh tokens
 │   ├── test/             # Testes de unidade (node --test)
 │   ├── integracao/       # Testes de integração (API + banco de teste)
-│   ├── cadastros.js      # Rotas de cadastro (com soft delete e auditoria)
-│   ├── documentos.js     # Rotas de documentos (envio, download, remoção e restauração)
-│   ├── storage.js        # Conexão com o MinIO
-│   ├── validacoes.js     # Validação dos dados recebidos
-│   ├── db.js             # Conexão com o banco e migrations
-│   ├── util.js           # Funções comuns (transação, auditoria, erros HTTP)
-│   ├── openapi.js        # Descrição da API mostrada pelo Swagger em /api/docs
-│   ├── exportacao.js     # Planilhas CSV e máscara do CPF na lista
-│   ├── avisos.js         # E-mail semanal de documentos vencendo
-│   ├── fila.js           # Conexão com o RabbitMQ e publicação na fila
-│   ├── worker.js         # Worker: lê a fila e manda os e-mails com os dados das empresas
-│   ├── filas-demonstracao.js  # Mostra a diferença entre ack automático e manual
-│   ├── seeds.js          # Cadastra os dados de exemplo na primeira vez
+│   ├── cadastros.ts      # Rotas de cadastro (com soft delete e auditoria)
+│   ├── documentos.ts     # Rotas de documentos (envio, download, remoção e restauração)
+│   ├── storage.ts        # Conexão com o MinIO
+│   ├── validacoes.ts     # Validação dos dados recebidos
+│   ├── db.ts             # Conexão com o banco e migrations
+│   ├── util.ts           # Funções comuns (transação, auditoria, erros HTTP)
+│   ├── tipos.ts          # Tipos das linhas do banco usadas em vários arquivos
+│   ├── express.d.ts      # Campos que a API acrescenta na requisição (usuário logado, IP)
+│   ├── ambiente.ts       # Carrega o .env (primeiro import de quem liga um programa)
+│   ├── tsconfig.json     # Regras do TypeScript (npm run tipos confere os tipos)
+│   ├── openapi.ts        # Descrição da API mostrada pelo Swagger em /api/docs
+│   ├── exportacao.ts     # Planilhas CSV e máscara do CPF na lista
+│   ├── avisos.ts         # E-mail semanal de documentos vencendo
+│   ├── fila.ts           # Conexão com o RabbitMQ e publicação na fila
+│   ├── worker.ts         # Worker: lê a fila e manda os e-mails com os dados das empresas
+│   ├── filas-demonstracao.ts  # Mostra a diferença entre ack automático e manual
+│   ├── seeds.ts          # Cadastra os dados de exemplo na primeira vez
 │   ├── seeds/            # Dados de exemplo (empresas, pessoas e documentos fictícios)
 │   └── migrations/       # Scripts SQL que criam e atualizam o banco
 ├── docs/                 # Esta documentação
